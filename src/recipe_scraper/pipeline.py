@@ -19,6 +19,41 @@ def site_key(site: str) -> str:
     return urlparse(site_url(site)).netloc.lower().removeprefix("www.")
 
 
+def read_url_list(site: str, path: Path) -> list[str]:
+    """The pages a `--urls` file names: one URL per line, blank lines and `#` comments skipped.
+
+    Every URL has to be on the site's own host, because the queue, the stats and the push are
+    kept per site. Duplicates are dropped, first occurrence kept.
+    """
+    try:
+        lines = path.read_text("utf-8").splitlines()
+    except OSError as e:
+        raise ValueError(f"cannot read {path}: {e}") from e
+    key, urls = site_key(site), []
+    for n, line in enumerate(lines, 1):
+        url = line.strip()
+        if not url or url.startswith("#"):
+            continue
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"line {n} of {path} is not an http(s) URL: {url}")
+        if parsed.netloc.lower().removeprefix("www.") != key:
+            raise ValueError(f"line {n} of {path} is on {parsed.netloc}, not on {key}: {url}")
+        if url not in urls:
+            urls.append(url)
+    if not urls:
+        raise ValueError(f"{path} lists no URLs")
+    return urls
+
+
+def queue_urls_step(site: str, urls: list[str]) -> None:
+    """Queue the listed pages instead of reading the site's sitemaps."""
+    added, _ = db.upsert_pages(site_key(site), [(u, None) for u in urls])
+    retried = db.requeue_failed(urls)
+    print(f"[urls] {len(urls)} pages listed, no sitemap read")
+    print(f"[urls] {added} new, {retried} failed earlier and queued again")
+
+
 def discover_step(site: str, url_pattern: str | None = None, since: str | None = None) -> None:
     print(f"[discover] {site_url(site)}")
     with Fetcher() as fetcher:
@@ -39,9 +74,9 @@ def discover_step(site: str, url_pattern: str | None = None, since: str | None =
 
 
 def fetch_step(site: str, limit: int | None, url_pattern: str | None = None,
-               since: str | None = None) -> None:
+               since: str | None = None, urls: set[str] | None = None) -> None:
     key = site_key(site)
-    pages = db.pages_by_status(key, "discovered", limit, url_pattern, since)
+    pages = db.pages_by_status(key, "discovered", limit, url_pattern, since, urls)
     print(f"[fetch] {len(pages)} pages (~{len(pages) * config.REQUEST_DELAY:.0f}s at {config.REQUEST_DELAY}s/request)")
     with Fetcher() as fetcher:
         for n, page in enumerate(pages, 1):
@@ -60,9 +95,9 @@ def fetch_step(site: str, limit: int | None, url_pattern: str | None = None,
 
 
 def extract_step(site: str, limit: int | None, url_pattern: str | None = None,
-                 since: str | None = None) -> None:
+                 since: str | None = None, urls: set[str] | None = None) -> None:
     key = site_key(site)
-    pages = db.pages_by_status(key, "fetched", limit, url_pattern, since)
+    pages = db.pages_by_status(key, "fetched", limit, url_pattern, since, urls)
     print(f"[extract] {len(pages)} pages")
     needs_llm, broken = [], 0
     for page in pages:
@@ -115,9 +150,9 @@ def extract_step(site: str, limit: int | None, url_pattern: str | None = None,
         print(f"[extract] LLM call budget reached: {deferred} pages left for the next run")
 
 
-def titles_step(site: str) -> None:
+def titles_step(site: str, urls: set[str] | None = None) -> None:
     key = site_key(site)
-    rows = db.recipes_without_title(key)
+    rows = [r for r in db.recipes_without_title(key) if urls is None or r["source_url"] in urls]
     batches = [rows[i:i + config.TITLE_BATCH_SIZE] for i in range(0, len(rows), config.TITLE_BATCH_SIZE)]
     print(f"[titles] {len(rows)} recipes in {len(batches)} Claude calls")
     with ThreadPoolExecutor(config.LLM_CONCURRENCY) as pool:
@@ -132,7 +167,8 @@ def titles_step(site: str) -> None:
                 print(f"[titles] batch of {len(batch)} failed: {e}")
                 continue
             db.set_titles([(r["source_url"], t) for r, t in zip(batch, cleaned)])
-    print(f"[titles] done, {len(db.recipes_without_title(key))} still untitled")
+    left = [r for r in db.recipes_without_title(key) if urls is None or r["source_url"] in urls]
+    print(f"[titles] done, {len(left)} still untitled")
 
 
 def export_step(site: str, table: str, out_dir: Path | None) -> None:
@@ -146,10 +182,14 @@ def export_step(site: str, table: str, out_dir: Path | None) -> None:
     print(f"[export] {result.count} recipes ->\n  {result.csv_path}\n  {result.sql_path}")
 
 
-def push_step(site: str, table: str, limit: int | None, dry_run: bool, allow_untitled: bool) -> None:
-    """Send recipes to the remote table, skipping source_urls it already holds."""
+def push_step(site: str, table: str, limit: int | None, dry_run: bool, allow_untitled: bool,
+              urls: set[str] | None = None) -> None:
+    """Send recipes to the remote table, skipping source_urls it already holds.
+
+    With `urls`, only those pages' recipes go: without it, a push sends every unpushed recipe
+    of the site, including what an earlier run left behind."""
     key = site_key(site)
-    rows, problems, untitled = export_mod.to_rows(key)
+    rows, problems, untitled = export_mod.to_rows(key, urls=urls)
     for p in problems:
         print(f"[push] skipped {p}")
     if untitled and not allow_untitled:
@@ -166,7 +206,8 @@ def push_step(site: str, table: str, limit: int | None, dry_run: bool, allow_unt
         existing = supabase.existing_source_urls(target, http)
         already = [r for r in rows if r.source_url in existing]
         pending = [r for r in rows if r.source_url not in existing]
-        print(f"[push] table holds {before} rows; {len(already)} of this site's "
+        scope = "listed" if urls is not None else "this site's"
+        print(f"[push] table holds {before} rows; {len(already)} of {scope} "
               f"{len(rows)} recipes are already there, {len(pending)} are new")
         if already:
             db.mark_pushed([r.source_url for r in already])

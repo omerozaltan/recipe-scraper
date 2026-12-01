@@ -45,6 +45,9 @@ def main() -> None:
         if filters:
             p.add_argument("--url-pattern", help="only work on URLs matching this regex, e.g. '/dessert/'")
             p.add_argument("--since", help="only work on pages whose sitemap lastmod is on/after YYYY-MM-DD")
+            p.add_argument("--urls", type=Path, metavar="FILE",
+                           help="work only on the pages this file lists, one URL per line; "
+                                "`run` and `discover` queue them instead of reading sitemaps")
         if table:
             p.add_argument("--table", type=table_name, default=supabase.TABLE,
                            help=f"target table name (default: {supabase.TABLE})")
@@ -62,6 +65,8 @@ def main() -> None:
     add("export", "write CSV + SQL in the target table shape", table=True, out=True)
     push = add("push", "insert recipes into the Supabase table over PostgREST", limit=True, table=True)
     push.add_argument("--dry-run", action="store_true", help="report what would be sent, send nothing")
+    push.add_argument("--urls", type=Path, metavar="FILE",
+                      help="send only the recipes of the pages this file lists, one URL per line")
     push.add_argument("--allow-untitled", action="store_true",
                       help="send recipes whose titles have not been cleaned, under the title the site published")
     add("stats", "show progress counters and an estimate of the remaining work")
@@ -78,22 +83,32 @@ def main() -> None:
 
     # `run` stops before `push`: sending recipes to a shared table is a separate decision.
     filters = (getattr(args, "url_pattern", None), getattr(args, "since", None))
-    if args.command in ("run", "discover"):
+    listed = None
+    if getattr(args, "urls", None):
         try:
-            pipeline.discover_step(args.site, *filters)
-        except RuntimeError as e:
-            sys.exit(f"[discover] {e}")
+            listed = pipeline.read_url_list(args.site, args.urls)
+        except ValueError as e:
+            sys.exit(f"[urls] {e}")
+    urls = set(listed) if listed else None
+    if args.command in ("run", "discover"):
+        if listed:
+            pipeline.queue_urls_step(args.site, listed)
+        else:
+            try:
+                pipeline.discover_step(args.site, *filters)
+            except RuntimeError as e:
+                sys.exit(f"[discover] {e}")
     if args.command in ("run", "fetch"):
-        pipeline.fetch_step(args.site, args.limit, *filters)
+        pipeline.fetch_step(args.site, args.limit, *filters, urls)
     if args.command in ("run", "extract"):
-        pipeline.extract_step(args.site, args.limit, *filters)
+        pipeline.extract_step(args.site, args.limit, *filters, urls)
     if args.command in ("run", "titles"):
-        pipeline.titles_step(args.site)
+        pipeline.titles_step(args.site, urls)
     if args.command in ("run", "export"):
         pipeline.export_step(args.site, args.table, args.out)
     if args.command == "push":
         try:
-            pipeline.push_step(args.site, args.table, args.limit, args.dry_run, args.allow_untitled)
+            pipeline.push_step(args.site, args.table, args.limit, args.dry_run, args.allow_untitled, urls)
         except (RuntimeError, supabase.SupabaseError) as e:
             sys.exit(f"[push] {e}")
     if args.command == "show":

@@ -69,13 +69,13 @@ toward the user's usage.
 | Command | Purpose |
 |---|---|
 | `recipe-scraper doctor [--no-llm]` | check Python, the claude CLI and its login, and the Supabase target |
-| `recipe-scraper run <site> [--limit N] [--url-pattern R] [--since D] [--out DIR] [--table T]` | everything except push |
+| `recipe-scraper run <site> [--limit N] [--url-pattern R] [--since D] [--urls FILE] [--out DIR] [--table T]` | everything except push; `--urls` works on the listed pages only, without sitemaps |
 | `recipe-scraper discover <site> [--url-pattern R] [--since D]` | queue URLs from sitemaps |
 | `recipe-scraper fetch <site> [--limit N] [--url-pattern R] [--since D]` | download queued pages |
 | `recipe-scraper extract <site> [--limit N] [--url-pattern R] [--since D]` | extract recipes |
 | `recipe-scraper titles <site>` | clean titles |
 | `recipe-scraper export <site> [--out DIR] [--table T]` | write CSV and SQL |
-| `recipe-scraper push <site> [--dry-run] [--limit N] [--table T] [--allow-untitled]` | insert into Supabase |
+| `recipe-scraper push <site> [--dry-run] [--limit N] [--table T] [--urls FILE] [--allow-untitled]` | insert into Supabase; `--urls` sends only the listed pages' recipes |
 | `recipe-scraper stats <site>` | progress counters and remaining-work estimate |
 | `recipe-scraper show <site> [-n N]` | the latest extracted recipes in short form |
 

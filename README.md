@@ -82,8 +82,13 @@ recipe-scraper push https://handletheheat.com
   than stopping the step.
 - `--url-pattern` and `--since` apply to every step, not only to `discover`, so narrowing a run
   also narrows a queue an earlier, wider `discover` already filled.
+- `--urls FILE` works on chosen pages instead of a whole site: one URL per line, all on the site's
+  host. `run` and `discover` queue them without reading sitemaps, `fetch`, `extract` and `titles`
+  leave the rest of the site's queue alone, and `push --urls FILE` sends only their recipes. A
+  listed page that failed before is tried again; robots.txt is still checked for every page.
 - `--max-llm-calls` counts every `claude -p` process, retries included.
-- Not supported yet: sites without a sitemap, and sites that render recipes with JavaScript.
+- Not supported yet: sites that render recipes with JavaScript, and sites without a sitemap unless
+  their pages are listed with `--urls`.
 
 Scraped recipe text and photos belong to their authors. Use the output for personal purposes.
 

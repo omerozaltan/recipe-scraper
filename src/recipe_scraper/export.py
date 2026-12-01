@@ -40,10 +40,15 @@ def validate_table(table: str) -> str:
     return table
 
 
-def to_rows(site: str, unpushed_only: bool = False) -> tuple[list[ExportRow], list[str], int]:
-    """Validated rows, the source URLs that could not be validated, and the untitled count."""
+def to_rows(site: str, unpushed_only: bool = False,
+            urls: set[str] | None = None) -> tuple[list[ExportRow], list[str], int]:
+    """Validated rows, the source URLs that could not be validated, and the untitled count.
+
+    `urls` keeps only those source URLs, so the untitled count is about them too."""
     rows, problems, untitled = [], [], 0
     for r in db.recipes_for_export(site, unpushed_only):
+        if urls is not None and r["source_url"] not in urls:
+            continue
         # A recipe whose title has not been cleaned yet still has the title the site published.
         # Falling back to it keeps the recipe in the output; dropping it loses a scraped recipe
         # for a reason the user can fix by re-running `titles`.

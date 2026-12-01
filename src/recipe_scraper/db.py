@@ -109,13 +109,26 @@ def upsert_pages(site: str, urls: list[tuple[str, str | None]]) -> tuple[int, in
     return added, changed
 
 
+def requeue_failed(urls: list[str]) -> int:
+    """Put pages that failed earlier back in the queue. Used for a `--urls` list: naming a
+    page again is a request to try it again, and a transient error should not stick."""
+    stamp = now()
+    with connect() as conn:
+        cur = conn.executemany(
+            "UPDATE pages SET status = 'discovered', error = NULL, updated_at = ? WHERE url = ? AND status = 'failed'",
+            [(stamp, u) for u in urls])
+        return cur.rowcount
+
+
 def pages_by_status(site: str, status: str, limit: int | None = None,
-                    url_pattern: str | None = None, since: str | None = None) -> list[sqlite3.Row]:
+                    url_pattern: str | None = None, since: str | None = None,
+                    urls: set[str] | None = None) -> list[sqlite3.Row]:
     """Queued pages for one step.
 
     `url_pattern` and `since` are the same filters `discover` accepts. They are applied here
     too, so narrowing a run also narrows what is fetched and extracted from a queue that an
-    earlier, wider `discover` already filled.
+    earlier, wider `discover` already filled. `urls` keeps only the pages a `--urls` list
+    named, so a run on chosen pages leaves the rest of the site's queue alone.
     """
     # Newest first, so a --limit trial samples current content rather than a blog's oldest posts.
     sql = "SELECT url, html_path FROM pages WHERE site = ? AND status = ?"
@@ -126,6 +139,8 @@ def pages_by_status(site: str, status: str, limit: int | None = None,
         params += (since,)
     sql += " ORDER BY lastmod DESC NULLS LAST, rowid"
     rows = _filter_by_pattern(sql, params, url_pattern)
+    if urls is not None:
+        rows = [r for r in rows if r["url"] in urls]
     return rows[:limit] if limit else rows
 
 
